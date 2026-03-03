@@ -1,0 +1,30 @@
+graph TD
+    cli["cli.py<br/>Entry point"]
+    render["render.py<br/>Markdown output"]
+
+    subgraph stages["stages/"]
+        parse["parse.py"]
+        layout["layout.py"]
+        hyphenation["hyphenation.py"]
+        typography["typography.py"]
+        confidence["confidence.py"]
+        domain["domain.py"]
+    end
+
+    subgraph cde["cde/"]
+        dimensions["dimensions.py"]
+        decision_table["decision_table.py"]
+    end
+
+    subgraph external["External"]
+        lxml["lxml"]
+        ahocorasick["ahocorasick"]
+    end
+
+    cli --> stages
+    cli --> render
+    stages --> cde
+    confidence --> decision_table
+    domain --> ahocorasick
+    parse --> lxml
+

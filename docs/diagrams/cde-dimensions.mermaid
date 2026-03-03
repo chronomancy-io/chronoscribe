@@ -1,0 +1,24 @@
+graph LR
+    subgraph quantize["Dimension Quantization"]
+        conf["conf=72 → medium"]
+        visual["'l' → has_confusion"]
+        dict["'homeostat' → in_dict"]
+        layout["y_gap > 0 → end_of_line"]
+        domain["in ashby_terms → ashby_core"]
+    end
+
+    subgraph signature["5D Signature"]
+        sig["(medium, true, true, end_of_line, ashby_core)"]
+    end
+
+    subgraph lookup["Decision Table"]
+        action["action = keep_with_boost"]
+    end
+
+    conf --> sig
+    visual --> sig
+    dict --> sig
+    layout --> sig
+    domain --> sig
+    sig --> action
+

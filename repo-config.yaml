@@ -1,0 +1,22 @@
+schema_version: "1.0.0"
+repository:
+  name: "chronoscribe"
+  type: "application"
+  language: "Python"
+  cde_compliant: true
+  mss_version: "1.0.0"
+
+standards:
+  ci_workflow: ".github/workflows/ci.yml"
+  license: "MIT"
+  code_style: "PEP 8 (black)"
+  documentation: "README.md + inline comments"
+
+build:
+  primary_command: "python -m build"
+  test_command: "pytest"
+
+quality:
+  linting: true
+  security_scan: true
+  coverage_target: 80
