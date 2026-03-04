@@ -1,0 +1,48 @@
+# Auto detect text files and perform LF normalization
+* text=auto
+
+# Python
+*.py text diff=python
+*.pyi text diff=python
+
+# Documentation
+*.md text diff=markdown
+*.rst text
+
+# Data files
+*.json text
+*.yaml text
+*.yml text
+*.toml text
+*.csv text
+*.tsv text
+
+# Configuration
+*.cfg text
+*.ini text
+*.conf text
+.editorconfig text
+.gitignore text
+.gitattributes text
+
+# Scripts
+*.sh text eol=lf
+*.bash text eol=lf
+
+# Binary files
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+
+# hOCR files (HTML-based, but may be large)
+*.hocr.html text diff=html
+
+# Explicitly set line endings for critical files
+LICENSE text eol=lf
+Makefile text eol=lf
+requirements.txt text eol=lf
+pyproject.toml text eol=lf
+

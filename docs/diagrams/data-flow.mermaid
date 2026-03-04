@@ -1,0 +1,45 @@
+flowchart LR
+    subgraph input["Input"]
+        hocr["hOCR HTML"]
+        dict["Dictionary"]
+        corrections["Domain TSV"]
+    end
+
+    subgraph stage1["Stage 1"]
+        parse["Parse hOCR"]
+        tokens["Token Stream"]
+    end
+
+    subgraph stage2["Stage 2"]
+        headers["Detect Headers"]
+        group["Group Paragraphs"]
+    end
+
+    subgraph stage3to4["Stages 3-4"]
+        hyphen["Fix Hyphenation"]
+        typo["Normalize Typography"]
+    end
+
+    subgraph stage5["Stage 5: CDE"]
+        quantize["Quantize Dimensions"]
+        lookup["Table Lookup"]
+        action["Apply Action"]
+    end
+
+    subgraph output["Output"]
+        md["Markdown"]
+    end
+
+    hocr --> parse
+    parse --> tokens
+    tokens --> headers
+    headers --> group
+    group --> hyphen
+    hyphen --> typo
+    typo --> quantize
+    dict --> lookup
+    quantize --> lookup
+    lookup --> action
+    corrections --> action
+    action --> md
+

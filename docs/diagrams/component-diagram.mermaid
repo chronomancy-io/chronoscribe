@@ -1,0 +1,26 @@
+graph TB
+    subgraph input["Input"]
+        hocr["hOCR HTML<br/>Internet Archive"]
+    end
+
+    subgraph pipeline["Processing Pipeline"]
+        parse["Stage 1: Parser<br/>Token Stream"]
+        layout["Stage 2: Layout<br/>Paragraphs + Headers"]
+        hyphen["Stage 3: Hyphenation<br/>Line-break Rejoining"]
+        typo["Stage 4: Typography<br/>Ligatures + Quotes"]
+        cde["Stage 5: CDE Correction<br/>5D Decision Table"]
+        domain["Stage 6: Domain<br/>Aho-Corasick Phrases"]
+    end
+
+    subgraph output["Output"]
+        markdown["Clean Markdown"]
+    end
+
+    hocr --> parse
+    parse --> layout
+    layout --> hyphen
+    hyphen --> typo
+    typo --> cde
+    cde --> domain
+    domain --> markdown
+
