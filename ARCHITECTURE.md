@@ -96,13 +96,13 @@ class ParagraphGrouper:
         ...
 ```
 
-**Complexity:** O(n) for grouping. **Known hotspot — currently O(n²):** the CLI filters
-headers with `[t for t in tokens if not detector.is_header_footer(t)]`
-(`cli.py:process_file`), and `is_header_footer()` calls `detect()` for every token, and
-`detect()` itself scans all margin tokens. This is the dominant cost of the whole pipeline
-on book-scale input — roughly 96% of end-to-end time on the 322-page Ashby fixture, and it
-scales quadratically (doubling token count ~4x's layout time; measured in
-[PERFORMANCE.md](./PERFORMANCE.md)). Memoizing `detect()` would make this stage O(n).
+**Complexity:** O(n). The CLI filters headers with
+`[t for t in tokens if not detector.is_header_footer(t)]` (`cli.py:process_file`), and
+`is_header_footer()` calls `detect()`. `detect()` depends only on the immutable token list,
+so it is now memoized (computed once, reused per token). Previously it rescanned every
+margin token on each call, which made the stage O(n²) and the dominant cost of the pipeline.
+Memoizing it took the layout stage from ~53 s to ~0.16 s and end-to-end from ~56 s to ~2.9 s
+on the 322-page Ashby fixture (measured in [PERFORMANCE.md](./PERFORMANCE.md)).
 
 ### Component 3: Hyphenation Fixer
 
@@ -193,8 +193,8 @@ class DomainPhraseFixer:
 > would give.
 
 **Complexity:** O(n × p) for the phrase pass (n = text length, p = patterns); per-token
-pattern correction is O(n) over tokens. *(Assumption: p is small (~17), so this is not the
-pipeline bottleneck — the layout stage is.)*
+pattern correction is O(n) over tokens. *(Assumption: p is small (~17), so this stage is a
+minor share of end-to-end time; on the Ashby fixture it is ~0.11 s.)*
 
 ### Component 7: Context Corrector
 
@@ -367,14 +367,15 @@ flowchart LR
 
 ## Scalability Characteristics
 
-| Scale | Bottleneck | Mitigation |
-|-------|------------|------------|
-| Small (< 100 pages) | Layout O(n²) header scan | Acceptable at this size |
-| Medium (100-1000 pages) | **Layout O(n²) header scan** (measured dominant cost) | Memoize `detect()` to make it O(n) |
-| Large (1000+ pages) | Layout O(n²) (worsens) + memory for token list | Fix layout hotspot; stream/batch |
+| Scale | Bottleneck | Notes |
+|-------|------------|-------|
+| Small (< 100 pages) | None significant | Sub-second |
+| Medium (100-1000 pages) | Parse + render (now the largest stages, both O(n)) | ~2.9 s on the 322-page fixture |
+| Large (1000+ pages) | Memory for the full token list (held O(n)) | Stream/batch if memory-bound |
 
-> The audited dominant cost is **not** I/O or memory — it is the O(n²) header-detection
-> loop in the layout stage (see Component 2 and [PERFORMANCE.md](./PERFORMANCE.md)).
+> Since `detect()` was memoized, the layout stage is no longer the bottleneck (it dropped
+> from ~96% of end-to-end time to ~6%). The remaining cost is spread across the linear
+> stages, led by parse and render (see Component 2 and [PERFORMANCE.md](./PERFORMANCE.md)).
 
 ## Trade-Offs
 

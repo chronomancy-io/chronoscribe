@@ -33,7 +33,7 @@ mmdc -i component-diagram.mermaid -o component-diagram.svg
 | Stage | Input | Output | Complexity |
 |-------|-------|--------|------------|
 | 1. Parse | hOCR HTML | Token stream | O(n) |
-| 2. Layout | Tokens | Paragraphs | **O(n²) as called** (header filter; see PERFORMANCE.md) |
+| 2. Layout | Tokens | Paragraphs | O(n) (header set memoized; see PERFORMANCE.md) |
 | 3. Hyphenation | Paragraphs | Rejoined text | O(n) |
 | 4. Typography | Text | Normalized text | O(n) |
 | 5. CDE Correction | Words | Corrected words | O(n) × O(1) lookup |

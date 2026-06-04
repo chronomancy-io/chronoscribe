@@ -69,7 +69,7 @@ ruff check hocr_clean/ tests/         # Linting
 - [ ] `.github/SOLID_CHECKLIST.md` — **does not exist** (the SOLID checklist lives inline in
   [CONTRIBUTING.md](../CONTRIBUTING.md))
 - [ ] `.github/pull_request_template.md` — **does not exist**
-- [x] Complexity classification in PERFORMANCE.md (includes the measured O(n²) layout hotspot)
+- [x] Complexity classification in PERFORMANCE.md (layout header detection: O(n²) found and fixed to O(n))
 - [ ] Performance regression thresholds — **not defined / not enforced** in CI
 
 ### Automation

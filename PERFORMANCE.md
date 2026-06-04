@@ -12,14 +12,15 @@
 **Per-token CDE decision: O(1) — measured + derivable.** The Stage 5 decision table is a
 finite dictionary keyed by a 5-axis signature; each token's action is a single dict lookup.
 
-**Full pipeline: O(n) was the design intent, but the implementation is currently O(n²)**
-because the layout stage's header filter calls an O(n) scan once per token (see §3). The
-layout stage dominates end-to-end time on book-scale input.
+**Full pipeline: O(n).** The layout stage's header filter used to call an O(n) scan once per
+token, which made it O(n²) and dominated end-to-end time. That scan is now memoized
+(computed once over the immutable token list), so the stage and the pipeline are linear in
+token count. See §3 for the before/after measurement.
 
 | Component | Operation | Complexity | Source |
 |-----------|-----------|------------|--------|
 | Parser | hOCR traversal | O(n) | `stages/parse.py`, lxml single pass |
-| **Layout** | **Header detection (as called)** | **O(n²)** | `cli.py` filters with `is_header_footer` → `detect()` per token |
+| Layout | Header detection | O(n) | `detect()` memoized; computed once, reused per token (see §3) |
 | Layout | Paragraph grouping | O(n) | `stages/layout.py:ParagraphGrouper.group` |
 | Hyphenation | Word rejoining | O(n) | `stages/hyphenation.py` |
 | Typography | Normalization | O(c) | `stages/typography.py`, c = total chars |
@@ -80,22 +81,23 @@ print('tokens', int(stats['token_count']), 'paragraphs', int(stats['paragraph_co
 |--------|----------------|
 | Tokens parsed | 117,145 |
 | Paragraphs | 3,666 |
-| **Total end-to-end** | **~57 s** |
-| **Layout stage** | **~54 s (≈96% of total)** |
-| Parse | ~1.7 s |
-| Typography | ~0.4 s |
-| Domain | ~0.2 s |
-| Context | ~0.5 s |
-| Render | ~1.3 s |
+| **Total end-to-end** | **~2.9 s** |
+| Parse | ~1.13 s |
+| Render | ~0.88 s |
+| Context | ~0.33 s |
+| Typography | ~0.26 s |
+| Layout | ~0.16 s |
+| Domain | ~0.11 s |
 
-Per-page: ~57 s / 301 non-empty pages ≈ **190 ms/page** (≈177 ms/page if normalized over the
-~322 hOCR page divs). The first cold run of a fresh process was ~77 s; the steady-state
-median above is the representative figure.
+Per-page: ~2.9 s / 301 non-empty pages ≈ **9.5 ms/page** (≈8.9 ms/page over the ~322 hOCR
+page divs). The first cold run of a fresh process is ~3.4 s; the steady-state median above is
+the representative figure.
 
-> **This refutes the previously documented "2–5 seconds per 300-page book."** That figure
-> was an aspirational target copied from `docs/pipeline-spec.md`; the actual end-to-end run
-> on the repo's own 322-page fixture is roughly **an order of magnitude slower** and is
-> dominated by an O(n²) hotspot (§3).
+> The end-to-end run on the repo's own 322-page fixture is now **~2.9 s**, after the layout
+> stage was changed from O(n²) to O(n) (§3). Before that fix it was ~56 s, roughly an order
+> of magnitude over the "2–5 seconds per 300-page book" that `docs/pipeline-spec.md` set as a
+> target. The measured figure now lands inside that range, but it is a measurement, not a
+> target, and accuracy (CER / WER) remains unmeasured.
 
 ### Error-rate benchmarks: NOT MEASURED
 
@@ -105,53 +107,58 @@ ground.truth' hocr_clean/ tests/` finds only an unrelated code comment). Any cha
 word-error-rate figure for this pipeline would be unsubstantiated, so **none is reported
 here.** *(Unknown.)*
 
-## 3. Known Hotspot: O(n²) Layout Header Detection
+## 3. Layout Header Detection: O(n²) → O(n)
 
-The dominant cost is **not** I/O or memory — it is header/footer detection in the layout
-stage. The CLI removes headers with:
+Header/footer removal in the layout stage used to be the dominant cost. The CLI removes
+headers with:
 
 ```python
 # cli.py: process_file, Stage 2
 detector = HeaderFooterDetector(tokens)
 headers = detector.detect()
-tokens = [t for t in tokens if not detector.is_header_footer(t)]   # <-- O(n) per token
+tokens = [t for t in tokens if not detector.is_header_footer(t)]
 ```
 
-`HeaderFooterDetector.is_header_footer()` calls `self.detect()` (layout.py:88), and
-`detect()` scans every margin token. Running that inside an n-element comprehension makes
-the stage **O(n²)**.
+`HeaderFooterDetector.is_header_footer()` calls `self.detect()`, and `detect()` scans every
+margin token. Calling that inside an n-element comprehension recomputed the entire header
+set for every token, making the stage **O(n²)**.
 
-### Measured scaling (layout stage alone)
+`detect()` depends only on the token list, which is fixed at construction, so its result is
+now **memoized**: computed once and reused. The stage is O(n).
 
-```bash
-python -c "
-from pathlib import Path; import time
-from hocr_clean.stages.parse import HocrTokenizer
-from hocr_clean.stages.layout import HeaderFooterDetector, ParagraphGrouper
-toks = HocrTokenizer().parse(Path('tests/fixtures/ashby_intro_cybernetics.hocr.html').read_text())
-def layout(ts):
-    d = HeaderFooterDetector(ts); d.detect()
-    ParagraphGrouper([t for t in ts if not d.is_header_footer(t)]).group()
-prev=None
-for frac in (0.125,0.25,0.5,1.0):
-    n=int(len(toks)*frac); s=time.perf_counter(); layout(toks[:n]); el=time.perf_counter()-s
-    print(f'{n:7d} tokens  {el:7.2f}s' + (f'  (2x->{el/prev:.2f}x)' if prev else ''))
-    prev=el
-"
-```
+### Measured scaling, before and after (layout stage alone)
+
+Before (header set recomputed per token), doubling the token count roughly quadrupled layout
+time — the signature of O(n²):
 
 ```text
   14643 tokens     0.84s
-  29286 tokens     3.20s  (2x->3.80x)
-  58572 tokens    14.81s  (2x->4.63x)
- 117145 tokens    54.08s  (2x->3.65x)
+  29286 tokens     3.20s  (2x -> 3.80x)
+  58572 tokens    14.81s  (2x -> 4.63x)
+ 117145 tokens    54.08s  (2x -> 3.65x)
 ```
 
-Doubling the token count multiplies layout time by roughly **4x** — the signature of O(n²).
-Per-token cost grows from ~58 µs to ~462 µs as input quadruples. **Fix:** memoize
-`detect()` (it is recomputed for every token) to make the stage O(n). *(Measured.)*
+After (memoized), doubling the token count roughly doubles layout time — linear:
+
+```text
+  14643 tokens    0.009s
+  29286 tokens    0.017s  (2x -> 2.00x)
+  58572 tokens    0.035s  (2x -> 2.09x)
+ 117145 tokens    0.076s  (2x -> 2.13x)
+```
+
+On the full fixture the layout stage dropped from **~53 s to ~0.16 s** and end-to-end from
+**~56 s to ~2.9 s**, about **19x**, with byte-identical output (same 117,145 tokens, 3,666
+paragraphs, 552,532 output characters). *(Measured.)*
 
 ## 4. Optimization Techniques (as implemented)
+
+### Memoized header detection — implemented, makes layout O(n)
+
+`HeaderFooterDetector.detect()` is computed once and cached, so the per-token
+`is_header_footer` filter reuses it instead of rescanning every margin token. This is the
+change that took the layout stage from O(n²) to O(n) (§3). *(Measured: ~53 s → ~0.16 s on
+the fixture.)*
 
 ### Pre-computed CDE Decision Table — implemented, O(1) lookups
 

@@ -66,6 +66,7 @@ class HeaderFooterDetector:
         self.min_repeated_pages = min_repeated_pages
         self.page_heights = self._estimate_page_heights()
         self.default_page_height = max(self.page_heights.values(), default=1000)
+        self._headers_cache: set[str] | None = None
 
     def is_header_footer(self, token: Token) -> bool:
         """Return True if token should be removed as header/footer/page-number noise.
@@ -90,9 +91,20 @@ class HeaderFooterDetector:
     def detect(self) -> set[str]:
         """Return set of text strings that appear in margins on many pages.
 
+        The result depends only on the immutable token list supplied at
+        construction, so it is computed once and cached. ``is_header_footer``
+        calls this once per token, which previously made header removal O(n^2);
+        the cache makes it O(n) overall.
+
         Returns:
             Set of header/footer text strings to remove
         """
+        if self._headers_cache is None:
+            self._headers_cache = self._compute_headers()
+        return self._headers_cache
+
+    def _compute_headers(self) -> set[str]:
+        """Scan all margin tokens once and derive the header/footer text set."""
         if not self.tokens:
             return set()
 
