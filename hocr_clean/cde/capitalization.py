@@ -21,13 +21,42 @@ Decision Table:
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    pass
+# Quote handling for _fix_title_case_in_quotes: opening quote -> required closing quote.
+_OPEN_TO_CLOSE_QUOTE = {'"': '"', "“": "”"}
+_CLOSE_QUOTES = frozenset({'"', "”"})
+
+
+def _alpha_words(content: str) -> list[str]:
+    """Return runs of ``[A-Za-z][A-Za-z'-]*`` (a letter then letters/apostrophes/hyphens)."""
+    words: list[str] = []
+    i = 0
+    length = len(content)
+    while i < length:
+        ch = content[i]
+        if ch.isascii() and ch.isalpha():
+            start = i
+            i += 1
+            while i < length and (
+                content[i] in "'-" or (content[i].isascii() and content[i].isalpha())
+            ):
+                i += 1
+            words.append(content[start:i])
+        else:
+            i += 1
+    return words
+
+
+def _capitalize_first_alpha(content: str) -> str:
+    """Upper-case the first alphabetic character (if lower); leave the rest as is."""
+    for idx, ch in enumerate(content):
+        if ch.isalpha():
+            if ch.islower():
+                return content[:idx] + ch.upper() + content[idx + 1 :]
+            return content
+    return content
 
 
 class CapPosition(Enum):
@@ -330,46 +359,67 @@ class CapitalizationNormalizer:
         already contains other capitalized words, which strongly suggests
         a title-case context rather than a quoted sentence.
         """
-        pattern = re.compile(
-            r"(\btitle\s+)([\"\u201c])([^\"\u201d]+)([\"\u201d])",
-            flags=re.IGNORECASE,
-        )
+        low = text.lower()
+        out: list[str] = []
+        i = 0
+        length = len(text)
+        while True:
+            idx = low.find("title", i)
+            if idx < 0:
+                out.append(text[i:])
+                return "".join(out)
 
-        def replace(match: re.Match[str]) -> str:
-            prefix = match.group(1)
-            open_quote = match.group(2)
-            content = match.group(3)
-            close_quote = match.group(4)
+            end = idx + len("title")
+            before = text[idx - 1] if idx > 0 else ""
+            # \btitle\s+ : a word boundary before "title", then whitespace.
+            if (
+                before.isalnum()
+                or before == "_"
+                or end >= length
+                or not text[end].isspace()
+            ):
+                out.append(text[i : idx + 1])
+                i = idx + 1
+                continue
 
-            if open_quote == "\u201c" and close_quote != "\u201d":
-                return match.group(0)
-            if open_quote == '"' and close_quote != '"':
-                return match.group(0)
+            quote_pos = end
+            while quote_pos < length and text[quote_pos].isspace():
+                quote_pos += 1
+            if quote_pos >= length or text[quote_pos] not in _OPEN_TO_CLOSE_QUOTE:
+                out.append(text[i : idx + 1])
+                i = idx + 1
+                continue
 
-            if any(p in content for p in ".!?"):
-                return match.group(0)
+            open_quote = text[quote_pos]
+            content_start = quote_pos + 1
+            close_pos = content_start
+            while close_pos < length and text[close_pos] not in _CLOSE_QUOTES:
+                close_pos += 1
+            # [^"\u201d]+ needs at least one content char and a closing quote.
+            if close_pos >= length or close_pos == content_start:
+                out.append(text[i : idx + 1])
+                i = idx + 1
+                continue
 
-            words = list(re.finditer(r"[A-Za-z][A-Za-z'-]*", content))
-            if not words:
-                return match.group(0)
+            close_quote = text[close_pos]
+            prefix = text[idx:quote_pos]  # "title" plus the following whitespace
+            content = text[content_start:close_pos]
+            segment = text[idx : close_pos + 1]  # default: the match, unchanged
 
-            first_word = words[0].group(0)
-            if first_word[0].isupper():
-                return match.group(0)
+            words = _alpha_words(content)
+            if (
+                _OPEN_TO_CLOSE_QUOTE[open_quote] == close_quote
+                and not any(p in content for p in ".!?")
+                and words
+                and not words[0][0].isupper()
+                and any(w[0].isupper() for w in words[1:])
+            ):
+                fixed = _capitalize_first_alpha(content)
+                segment = f"{prefix}{open_quote}{fixed}{close_quote}"
 
-            has_capital_later = any(w.group(0)[0].isupper() for w in words[1:])
-            if not has_capital_later:
-                return match.group(0)
-
-            for idx, ch in enumerate(content):
-                if ch.isalpha():
-                    if ch.islower():
-                        content = content[:idx] + ch.upper() + content[idx + 1 :]
-                    break
-
-            return f"{prefix}{open_quote}{content}{close_quote}"
-
-        return pattern.sub(replace, text)
+            out.append(text[i:idx])
+            out.append(segment)
+            i = close_pos + 1
 
     def _try_ligature_expansion(
         self,

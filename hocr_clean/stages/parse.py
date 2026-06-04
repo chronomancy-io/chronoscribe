@@ -6,7 +6,6 @@ to preserve proper reading order across complex layouts (multi-column, marginali
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING
@@ -89,10 +88,28 @@ class HocrTokenizer:
     multi-column layouts and complex page structures.
     """
 
-    # Regex patterns for parsing hOCR title attributes
-    BBOX_PATTERN = re.compile(r"bbox\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)")
-    CONF_PATTERN = re.compile(r"x_wconf\s+(\d+)")
-    PAGE_PATTERN = re.compile(r"ppageno\s+(\d+)")
+    @staticmethod
+    def _title_props(title: str) -> dict[str, str]:
+        """Parse an hOCR title attribute into a {property: value} mapping.
+
+        hOCR titles are ';'-separated properties, each ``name value...``, e.g.
+        ``bbox 12 34 56 78; x_wconf 95; ppageno 0``.
+        """
+        props: dict[str, str] = {}
+        for part in title.split(";"):
+            name, _, value = part.strip().partition(" ")
+            if name:
+                props[name] = value.strip()
+        return props
+
+    @staticmethod
+    def _bbox_from_title(title: str) -> BBox | None:
+        """Return the bbox (x0 y0 x1 y1) from a title, or None if absent/invalid."""
+        coords = HocrTokenizer._title_props(title).get("bbox", "").split()
+        if len(coords) >= 4 and all(c.isdigit() for c in coords[:4]):
+            x0, y0, x1, y1 = (int(c) for c in coords[:4])
+            return BBox(x0, y0, x1, y1)
+        return None
 
     def __init__(self) -> None:
         """Initialize tokenizer state."""
@@ -331,20 +348,13 @@ class HocrTokenizer:
         # Parse title attribute: "bbox x0 y0 x1 y1; x_wconf 94"
         title = elem.get("title", "")
 
-        bbox_match = self.BBOX_PATTERN.search(title)
-        if not bbox_match:
+        bbox = self._bbox_from_title(title)
+        if bbox is None:
             return None
 
-        bbox = BBox(
-            int(bbox_match.group(1)),
-            int(bbox_match.group(2)),
-            int(bbox_match.group(3)),
-            int(bbox_match.group(4)),
-        )
-
         # Extract confidence (default to 50 if not present)
-        conf_match = self.CONF_PATTERN.search(title)
-        conf = float(conf_match.group(1)) if conf_match else 50.0
+        wconf = self._title_props(title).get("x_wconf", "")
+        conf = float(wconf) if wconf.isdigit() else 50.0
 
         # Use provided page_id or extract from hierarchy
         if page_id is None:
@@ -372,15 +382,7 @@ class HocrTokenizer:
             BBox or None if not found
         """
         title = elem.get("title", "")
-        match = self.BBOX_PATTERN.search(title)
-        if match:
-            return BBox(
-                int(match.group(1)),
-                int(match.group(2)),
-                int(match.group(3)),
-                int(match.group(4)),
-            )
-        return None
+        return self._bbox_from_title(title)
 
     def _extract_page_id(self, page_elem: HtmlElement) -> int:
         """Extract page number from ocr_page element.
@@ -391,14 +393,15 @@ class HocrTokenizer:
         Returns:
             Page number (0 if not found)
         """
-        title = page_elem.get("title", "")
-        match = self.PAGE_PATTERN.search(title)
-        if match:
-            return int(match.group(1))
-        # Try image attribute as fallback
-        img_match = re.search(r"image\s+\S+_(\d+)\.", title)
-        if img_match:
-            return int(img_match.group(1))
+        props = self._title_props(page_elem.get("title", ""))
+        ppageno = props.get("ppageno", "")
+        if ppageno.isdigit():
+            return int(ppageno)
+        # Fallback: page number embedded in the image filename, e.g. "..._0005.png".
+        image = props.get("image", "")
+        digits = image.rsplit("_", 1)[-1].partition(".")[0] if "_" in image else ""
+        if digits.isdigit():
+            return int(digits)
         return 0
 
     def _get_page_id(self, elem: HtmlElement) -> int:
