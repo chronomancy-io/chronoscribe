@@ -14,6 +14,7 @@ Decision: Use word lists and simple string matching for context rules.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import groupby
 
 
 @dataclass
@@ -399,25 +400,13 @@ class ContextDisambiguator:
 
     @staticmethod
     def _split_preserving_whitespace(text: str) -> list[str]:
-        """Split text into tokens preserving whitespace as separate tokens."""
-        tokens: list[str] = []
-        current = ""
-        in_space = False
+        """Split text into tokens, keeping whitespace runs as separate tokens.
 
-        for c in text:
-            is_space = c.isspace()
-            if is_space != in_space:
-                if current:
-                    tokens.append(current)
-                current = c
-                in_space = is_space
-            else:
-                current += c
-
-        if current:
-            tokens.append(current)
-
-        return tokens
+        Groups consecutive characters by whitespace class, e.g. ``"ab  cd"`` ->
+        ``["ab", "  ", "cd"]``. Uses ``itertools.groupby`` rather than a manual
+        character loop so the scan runs at C speed.
+        """
+        return ["".join(run) for _, run in groupby(text, key=str.isspace)]
 
     @staticmethod
     def _split_punctuation(word: str) -> tuple[str, str, str]:
