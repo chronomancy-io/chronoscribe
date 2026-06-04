@@ -6,10 +6,10 @@ This folder contains Mermaid diagrams for the Chronoscribe OCR text restoration 
 
 | File | Description |
 |------|-------------|
-| [`component-diagram.mermaid`](./diagrams/component-diagram.mermaid) | Six-stage processing pipeline |
+| [`component-diagram.mermaid`](./diagrams/component-diagram.mermaid) | Seven-stage processing pipeline |
 | [`dependency-graph.mermaid`](./diagrams/dependency-graph.mermaid) | Module dependencies |
 | [`data-flow.mermaid`](./diagrams/data-flow.mermaid) | Data transformation through stages |
-| [`cde-dimensions.mermaid`](./diagrams/cde-dimensions.mermaid) | 5D CDE signature quantization |
+| [`cde-dimensions.mermaid`](./diagrams/cde-dimensions.mermaid) | 5-axis CDE signature quantization |
 
 ## Viewing Diagrams
 
@@ -33,15 +33,20 @@ mmdc -i component-diagram.mermaid -o component-diagram.svg
 | Stage | Input | Output | Complexity |
 |-------|-------|--------|------------|
 | 1. Parse | hOCR HTML | Token stream | O(n) |
-| 2. Layout | Tokens | Paragraphs | O(n) |
+| 2. Layout | Tokens | Paragraphs | **O(n²) as called** (header filter; see PERFORMANCE.md) |
 | 3. Hyphenation | Paragraphs | Rejoined text | O(n) |
 | 4. Typography | Text | Normalized text | O(n) |
-| 5. CDE Correction | Words | Corrected words | O(n) × O(1) |
-| 6. Domain | Text | Final markdown | O(n + p + z) |
+| 5. CDE Correction | Words | Corrected words | O(n) × O(1) lookup |
+| 6. Domain | Words / text | Corrected text | O(n) tokens + O(n × p) regex phrase loop (p ≈ 17) |
+| 7. Context | Words | Inflection-corrected text | O(n) |
+
+> The domain stage uses a compiled-regex `.sub()` loop, **not** Aho-Corasick, so phrase
+> matching is O(n × p) rather than O(n + p + z). The declared `pyahocorasick` dependency is
+> unused. See [../ARCHITECTURE.md](../ARCHITECTURE.md).
 
 ## CDE Dimensions
 
-The 5-dimensional CDE table uses these dimensions:
+The CDE correction table uses these 5 quantized axes:
 
 | Dimension | Cardinality | Values |
 |-----------|-------------|--------|
@@ -49,9 +54,10 @@ The 5-dimensional CDE table uses these dimensions:
 | Visual Confusion | 2 | true, false |
 | In Dictionary | 2 | true, false |
 | Layout Context | 4 | end_of_line, start_para, mid_line, isolated |
-| Domain Status | 2 | ashby_core, generic |
+| Domain Status | 2 | domain_core, generic |
 
-**Total table size**: 3 × 2 × 2 × 4 × 2 = 96 entries
+**Total table size**: 3 × 2 × 2 × 4 × 2 = 96 entries (verified via
+`CDEDecisionTable.table_size`)
 
 ---
 

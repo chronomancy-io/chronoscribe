@@ -17,6 +17,7 @@ build:
   test_command: "pytest"
 
 quality:
-  linting: true
-  security_scan: true
-  coverage_target: 80
+  linting: true          # ruff, enforced in CI
+  security_scan: true     # Bandit + pip-audit, run in CI
+  coverage_target: 80     # aspirational target; coverage is reported but NOT gated in CI
+  # Note: no benchmark suite or performance/CER/WER regression gate exists in this repo.

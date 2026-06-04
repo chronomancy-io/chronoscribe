@@ -4,11 +4,11 @@ graph LR
         visual["'l' → has_confusion"]
         dict["'homeostat' → in_dict"]
         layout["y_gap > 0 → end_of_line"]
-        domain["in ashby_terms → ashby_core"]
+        domain["in DOMAIN_TERMS → domain_core"]
     end
 
-    subgraph signature["5D Signature"]
-        sig["(medium, true, true, end_of_line, ashby_core)"]
+    subgraph signature["5-axis Signature (96-entry table)"]
+        sig["(medium, true, true, end_of_line, domain_core)"]
     end
 
     subgraph lookup["Decision Table"]

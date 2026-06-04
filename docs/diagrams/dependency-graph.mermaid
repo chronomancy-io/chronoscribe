@@ -9,22 +9,27 @@ graph TD
         typography["typography.py"]
         confidence["confidence.py"]
         domain["domain.py"]
+        context["context.py"]
     end
 
     subgraph cde["cde/"]
         dimensions["dimensions.py"]
         decision_table["decision_table.py"]
+        ocr_patterns["ocr_patterns.py"]
     end
 
     subgraph external["External"]
         lxml["lxml"]
-        ahocorasick["ahocorasick"]
+        wordfreq["wordfreq"]
+        re["re (stdlib)"]
     end
 
     cli --> stages
     cli --> render
     stages --> cde
     confidence --> decision_table
-    domain --> ahocorasick
+    domain --> ocr_patterns
+    domain --> re
+    context --> wordfreq
     parse --> lxml
 

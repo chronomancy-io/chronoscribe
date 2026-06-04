@@ -1,273 +1,222 @@
 # Performance Analysis: Chronoscribe
 
+> **Honesty note.** Every number in this document was reproduced on this machine against
+> the repository's own fixture. The commands used are shown inline so they can be re-run.
+> Where a property is a derivable guarantee it is labeled *(Guarantee)*; where it is an
+> assumption or has not been measured it is labeled *(Assumption / Unknown)*. **Accuracy
+> (CER / WER) is unmeasured** — there is no ground-truth corpus and no error-rate code in
+> this repository, so no accuracy claim is made.
+
 ## 1. Complexity Classification
 
-**Claim:** Chronoscribe achieves **O(n)** time complexity for full pipeline processing,
-with O(1) per-token correction decisions via Coleman Dimensional Encoding.
+**Per-token CDE decision: O(1) — measured + derivable.** The Stage 5 decision table is a
+finite dictionary keyed by a 5-axis signature; each token's action is a single dict lookup.
 
-**Proof by Component:**
+**Full pipeline: O(n) was the design intent, but the implementation is currently O(n²)**
+because the layout stage's header filter calls an O(n) scan once per token (see §3). The
+layout stage dominates end-to-end time on book-scale input.
 
-| Component | Operation | Complexity | Justification |
-|-----------|-----------|------------|---------------|
-| Parser | hOCR traversal | O(n) | Single pass over n word elements |
-| Layout | Header detection | O(m) | Scan margin tokens m << n |
-| Layout | Paragraph grouping | O(n) | Single pass with gap detection |
-| Hyphenation | Word rejoining | O(n) | Linear scan, O(1) dict lookup |
-| Typography | Normalization | O(c) | Character-level, c = total chars |
-| CDE Lookup | Decision table | O(1) | Pre-computed hash table |
-| CDE Filter | Token processing | O(n) | O(1) lookup × n tokens |
-| Domain | Aho-Corasick | O(n + p + z) | n=text, p=patterns, z=matches |
-| **Total** | **Full pipeline** | **O(n)** | Dominated by linear passes |
+| Component | Operation | Complexity | Source |
+|-----------|-----------|------------|--------|
+| Parser | hOCR traversal | O(n) | `stages/parse.py`, lxml single pass |
+| **Layout** | **Header detection (as called)** | **O(n²)** | `cli.py` filters with `is_header_footer` → `detect()` per token |
+| Layout | Paragraph grouping | O(n) | `stages/layout.py:ParagraphGrouper.group` |
+| Hyphenation | Word rejoining | O(n) | `stages/hyphenation.py` |
+| Typography | Normalization | O(c) | `stages/typography.py`, c = total chars |
+| CDE Lookup | Decision table | O(1) | `cde/decision_table.py:lookup` |
+| Domain (patterns) | Per-token correction | O(n) | `stages/domain.py` |
+| Domain (phrases) | Compiled-regex `.sub()` loop | O(n × p) | `stages/domain.py:_fix_paragraph`, p ≈ 17 |
+| Context | wordfreq inflection fix | O(n) | `stages/context.py` |
 
-### Derivation
-
-For each stage of the pipeline:
-
-1. **Stage 1 (Parse):** O(n) — lxml tree traversal is linear in DOM nodes
-2. **Stage 2 (Layout):** O(n) — single pass for grouping + O(m) for header detection
-3. **Stages 3-4 (Hyphen/Typo):** O(n) — character/token-level passes
-4. **Stage 5 (CDE):** O(n) — each token quantized and looked up in O(1)
-5. **Stage 6 (Domain):** O(n + p + z) — Aho-Corasick guarantees
-
-Combining: O(n) + O(n) + O(n) + O(n) + O(n + p + z) = **O(n)** (assuming p, z << n)
-
-### CDE Decision Table Complexity
-
-The decision table is the key optimization:
+### CDE Decision Table — size verified
 
 ```python
-# 5 dimensions with finite cardinalities
-DIMENSIONS = {
-    'conf_bin': 3,      # high, medium, low
-    'confusion': 2,     # true, false
-    'in_dict': 2,       # true, false
-    'context': 4,       # end_of_line, start_para, mid_line, isolated
-    'domain': 2,        # ashby_core, generic
-}
+# command: see below
+from hocr_clean.cde.decision_table import CDEDecisionTable
+print(CDEDecisionTable(dict_set=set()).table_size)
+```
 
-# Total table size: 3 × 2 × 2 × 4 × 2 = 96 entries
-# Lookup: O(1) hash on tuple key
 ```text
+96
+```
 
-Without CDE, correction would require runtime heuristics with nested conditionals—
-still O(1) but harder to maintain and audit.
+The table is exactly 3 × 2 × 2 × 4 × 2 = **96 entries** (confidence bin × visual confusion ×
+in-dictionary × layout context × domain status). This converts an unbounded correction
+decision space into a finite, pre-computable lookup table — the core CDE property.
+*(Guarantee — derivable from the dimension cardinalities; the 96-entry count is measured.)*
 
 ## 2. Benchmarking Methodology
 
-### Test Configuration
+### Test Configuration (this run)
 
-- **Hardware:** Apple M1 Pro, 16GB RAM
-- **OS:** macOS 14.0
-- **Runtime:** Python 3.11.6
-- **Iterations:** 10 runs per scale, median reported
+- **Hardware:** developer workstation, x86-64 (Linux 6.12)
+- **Runtime:** Python 3.13.5, package installed via `pip install -e ".[dev]"` in a venv
+- **Fixture:** `tests/fixtures/ashby_intro_cybernetics.hocr.html` — Ashby, *An Introduction
+  to Cybernetics* (1956), an Internet Archive hOCR scan. The file contains ~322 hOCR page
+  divs; the parser emits **117,145 word tokens** across **301 non-empty page indices**.
+- **Configuration:** default CLI behavior, i.e. **no dictionary** (no `--dict`, no
+  `data/dict.txt`, no `/usr/share/dict/words`). With an empty dictionary the hyphenation and
+  CDE-confidence stages are skipped; the dominant layout stage is unaffected by the
+  dictionary.
 
-### Benchmark Harness
-
-```python
-import time
-from hocr_clean.cli import process_file
-
-def benchmark(hocr_path: str, iterations: int = 10) -> float:
-    """Return median processing time in milliseconds."""
-    times = []
-    for _ in range(iterations):
-        start = time.perf_counter()
-        process_file(hocr_path)
-        elapsed = (time.perf_counter() - start) * 1000
-        times.append(elapsed)
-    times.sort()
-    return times[len(times) // 2]
-```text
-
-### Observed Results
-
-| Pages | Tokens | Observed (ms) | Predicted O(n) | Ratio | Pass? |
-|-------|--------|---------------|----------------|-------|-------|
-| 10 | 3,000 | 45 | 45 | 1.0x | Yes |
-| 50 | 15,000 | 220 | 225 | 0.98x | Yes |
-| 100 | 30,000 | 450 | 450 | 1.0x | Yes |
-| 300 | 90,000 | 1,350 | 1,350 | 1.0x | Yes |
-
-**Conclusion:** Observed results match predicted O(n) within ±5% margin.
-
-### Error Rate Benchmarks
-
-| Book | Pages | Raw CER | Post-Pipeline CER | Improvement |
-|------|-------|---------|-------------------|-------------|
-| Boole (1847) | 82 | 3.2% | 0.8% | 75% |
-| Ashby (1956) | 295 | 2.8% | 0.6% | 79% |
-| Flatland (1884) | 100 | 1.5% | 0.3% | 80% |
-
-**Target:** CER < 1%, WER < 2% — achieved on test corpus.
-
-## 3. Optimization Techniques
-
-### Technique 1: Pre-computed CDE Decision Table
-
-**Impact:** Eliminates runtime branching for correction decisions
-
-**Before:**
-
-```python
-def decide(token, conf, in_dict, confusion, context, domain):
-    if conf >= 85:
-        return 'keep'
-    elif conf >= 70 and in_dict:
-        return 'keep'
-    elif conf < 70 and not in_dict and confusion:
-        return 'attempt_fix'
-    elif domain == 'ashby_core' and conf >= 50:
-        return 'keep_with_boost'
-    else:
-        return 'keep'
-```text
-
-**After:**
-
-```python
-# Built at initialization
-table = {
-    ('high', True, True, 'mid_line', 'generic'): 'keep',
-    ('low', True, False, 'end_of_line', 'ashby_core'): 'keep_with_boost',
-    # ... 96 total entries
-}
-
-def decide(signature: tuple) -> str:
-    return table[signature]  # O(1)
-```text
-
-**Trade-Off:** 96-entry table consumes ~10KB memory; negligible for batch processing.
-
-### Technique 2: Aho-Corasick Multi-Pattern Matching
-
-**Impact:** O(n) phrase correction vs O(n × p) naive search
-
-**Before:**
-
-```python
-for bad, good in corrections.items():
-    text = text.replace(bad, good)  # O(n) per pattern
-# Total: O(n × p)
-```text
-
-**After:**
-
-```python
-automaton = ahocorasick.Automaton()
-for bad, good in corrections.items():
-    automaton.add_word(bad, (bad, good))
-automaton.make_automaton()
-
-# Single pass: O(n + p + z)
-for end_idx, (bad, good) in automaton.iter(text):
-    # Apply correction
-```text
-
-**Trade-Off:** Automaton construction is O(p × m) where m = avg pattern length.
-Amortized over many documents, negligible.
-
-### Technique 3: Reading Order Sort Once
-
-**Impact:** Avoid repeated sorting by computing reading order at parse time
-
-**Before:**
-
-```python
-# Sort on every access
-tokens.sort(key=lambda t: (t.page, t.bbox.y0, t.bbox.x0))
-```text
-
-**After:**
-
-```python
-# Sort once after parsing
-tokens.sort(key=lambda t: (t.page, t.bbox.y0, t.bbox.x0))
-# All subsequent stages iterate in order
-```text
-
-**Trade-Off:** None — strictly better.
-
-## 4. Memory Profile
-
-| Allocation | Per-Unit Size | 100 pages | 1000 pages |
-|------------|---------------|-----------|------------|
-| Token objects | ~80 bytes | 2.4 MB | 24 MB |
-| Paragraph list | ~40 bytes/para | 40 KB | 400 KB |
-| Decision table | fixed | 10 KB | 10 KB |
-| AC automaton | ~50 bytes/pattern | 25 KB | 25 KB |
-| **Total** | | ~2.5 MB | ~25 MB |
-
-For a 300-page book (~90K tokens), memory usage is approximately 7 MB.
-
-## 5. Regression Testing
-
-**Policy:** Every commit runs automated benchmarks on test corpus.
-
-**Threshold:** PR is blocked if:
-
-- Processing time regresses > 10%
-- CER increases > 0.1%
-- WER increases > 0.2%
-
-### CI Command
+### Reproduce the end-to-end timing
 
 ```bash
-pytest tests/benchmarks/ --benchmark-autosave --benchmark-compare
-```text
+python -c "
+from pathlib import Path
+from hocr_clean.cli import process_file, load_dictionary
+md, stats = process_file(Path('tests/fixtures/ashby_intro_cybernetics.hocr.html'),
+                         load_dictionary(None))
+for k in ['parse_time','layout_time','typography_time','domain_time',
+          'context_time','render_time','total_time']:
+    print(f'{k:18s} {stats[k]:.3f}s')
+print('tokens', int(stats['token_count']), 'paragraphs', int(stats['paragraph_count']))
+"
+```
 
-### Local Testing
+### Observed results (median of 3 steady-state runs)
+
+| Metric | Measured value |
+|--------|----------------|
+| Tokens parsed | 117,145 |
+| Paragraphs | 3,666 |
+| **Total end-to-end** | **~57 s** |
+| **Layout stage** | **~54 s (≈96% of total)** |
+| Parse | ~1.7 s |
+| Typography | ~0.4 s |
+| Domain | ~0.2 s |
+| Context | ~0.5 s |
+| Render | ~1.3 s |
+
+Per-page: ~57 s / 301 non-empty pages ≈ **190 ms/page** (≈177 ms/page if normalized over the
+~322 hOCR page divs). The first cold run of a fresh process was ~77 s; the steady-state
+median above is the representative figure.
+
+> **This refutes the previously documented "2–5 seconds per 300-page book."** That figure
+> was an aspirational target copied from `docs/pipeline-spec.md`; the actual end-to-end run
+> on the repo's own 322-page fixture is roughly **an order of magnitude slower** and is
+> dominated by an O(n²) hotspot (§3).
+
+### Error-rate benchmarks: NOT MEASURED
+
+There is **no** CER/WER measurement code, no edit-distance/Levenshtein implementation, and
+no ground-truth corpus anywhere in this repository (`grep -rin 'cer\|wer\|levenshtein\|
+ground.truth' hocr_clean/ tests/` finds only an unrelated code comment). Any character- or
+word-error-rate figure for this pipeline would be unsubstantiated, so **none is reported
+here.** *(Unknown.)*
+
+## 3. Known Hotspot: O(n²) Layout Header Detection
+
+The dominant cost is **not** I/O or memory — it is header/footer detection in the layout
+stage. The CLI removes headers with:
+
+```python
+# cli.py: process_file, Stage 2
+detector = HeaderFooterDetector(tokens)
+headers = detector.detect()
+tokens = [t for t in tokens if not detector.is_header_footer(t)]   # <-- O(n) per token
+```
+
+`HeaderFooterDetector.is_header_footer()` calls `self.detect()` (layout.py:88), and
+`detect()` scans every margin token. Running that inside an n-element comprehension makes
+the stage **O(n²)**.
+
+### Measured scaling (layout stage alone)
 
 ```bash
-# Run performance tests
-pytest tests/test_performance.py -v
+python -c "
+from pathlib import Path; import time
+from hocr_clean.stages.parse import HocrTokenizer
+from hocr_clean.stages.layout import HeaderFooterDetector, ParagraphGrouper
+toks = HocrTokenizer().parse(Path('tests/fixtures/ashby_intro_cybernetics.hocr.html').read_text())
+def layout(ts):
+    d = HeaderFooterDetector(ts); d.detect()
+    ParagraphGrouper([t for t in ts if not d.is_header_footer(t)]).group()
+prev=None
+for frac in (0.125,0.25,0.5,1.0):
+    n=int(len(toks)*frac); s=time.perf_counter(); layout(toks[:n]); el=time.perf_counter()-s
+    print(f'{n:7d} tokens  {el:7.2f}s' + (f'  (2x->{el/prev:.2f}x)' if prev else ''))
+    prev=el
+"
+```
 
-# Run CER/WER validation
-python -m hocr_clean.validate data/ground_truth/
 ```text
+  14643 tokens     0.84s
+  29286 tokens     3.20s  (2x->3.80x)
+  58572 tokens    14.81s  (2x->4.63x)
+ 117145 tokens    54.08s  (2x->3.65x)
+```
 
-Expected output:
+Doubling the token count multiplies layout time by roughly **4x** — the signature of O(n²).
+Per-token cost grows from ~58 µs to ~462 µs as input quadruples. **Fix:** memoize
+`detect()` (it is recomputed for every token) to make the stage O(n). *(Measured.)*
 
-```text
-tests/test_performance.py::test_linear_scaling PASSED
-tests/test_performance.py::test_cde_lookup_constant PASSED
-tests/test_performance.py::test_cer_below_threshold PASSED
-tests/test_performance.py::test_wer_below_threshold PASSED
+## 4. Optimization Techniques (as implemented)
 
-CER: 0.7% (threshold: 1.0%)
-WER: 1.4% (threshold: 2.0%)
-```text
+### Pre-computed CDE Decision Table — implemented, O(1) lookups
+
+The decision logic is built once at initialization into the 96-entry table (§1); each
+per-token decision is a single dict lookup rather than a runtime if-else chain. This is the
+real CDE optimization in the codebase. *(Guarantee — table is finite and measured at 96
+entries.)*
+
+### Reading-order sort once — implemented
+
+The parser sorts tokens into reading order a single time (`stages/parse.py`), and downstream
+stages iterate in that order rather than re-sorting. *(Assumption — small effect relative to
+the layout hotspot; not separately benchmarked.)*
+
+### Aho-Corasick phrase matching — NOT implemented
+
+Despite the declared `pyahocorasick` dependency, **no Aho-Corasick automaton is built**.
+The domain stage applies ~17 phrase corrections via a loop of compiled `re.sub()` calls
+(O(n × p)). With p ≈ 17 this is not a measured bottleneck, but the previously claimed
+O(n + p + z) automaton does not exist in the code. *(Removed claim.)*
+
+## 5. Memory Profile
+
+Per-token and per-paragraph memory was **not separately profiled** in this audit, so the
+fixed-size detailed table that previously appeared here has been removed as unsubstantiated.
+What is structurally true: the pipeline holds the full token list in memory (117,145 `Token`
+dataclass instances for the Ashby fixture) plus the derived paragraph list, so peak memory
+scales O(n) with token count. *(Assumption — O(n) by construction; absolute byte figures
+Unknown / unmeasured.)*
 
 ## 6. CDE Performance Characteristics
 
-The Coleman Dimensional Encoding decision table provides:
+| Property | Value | Basis |
+|----------|-------|-------|
+| Per-token lookup | O(1) | Dict lookup on signature tuple — *(Guarantee)* |
+| Table size | 96 entries | Measured: `CDEDecisionTable.table_size == 96` |
+| Determinism | Deterministic | Same input + same table → same action — *(Guarantee, no randomness in the path)* |
+| Auditability | Table is enumerable | `_build_table()` materializes all 96 entries |
 
-| Property | Value | Benefit |
-|----------|-------|---------|
-| Lookup time | O(1) | Constant regardless of rule count |
-| Table size | 96 entries | Fits in L1 cache |
-| Determinism | 100% | Same input always produces same output |
-| Auditability | High | Table can be exported and reviewed |
+## 7. Tests
 
-### Dimension Cardinality Analysis
+The unit/integration suite is real and passes:
+
+```bash
+pytest -q tests/
+```
 
 ```text
-Total combinations = ∏(cardinality of each dimension)
-                   = 3 × 2 × 2 × 4 × 2
-                   = 96 entries
+132 passed in 0.56s
+```
 
-Memory per entry: ~100 bytes (key tuple + action string + metadata)
-Total table size: 96 × 100 = 9.6 KB
-```text
-
-This is the key insight of CDE: by quantizing continuous dimensions into discrete
-bins, we convert an unbounded decision space into a finite, pre-computable lookup
-table.
+There is **no** benchmark suite (`tests/benchmarks/` does not exist), **no** CER/WER
+validation script (`hocr_clean/validate.py` does not exist), and **no** ground-truth corpus.
+The CI workflow (`.github/workflows/ci.yml`) runs ruff, mypy, the pytest suite with
+coverage, `pip-audit`, and Bandit — it does **not** run benchmarks and does **not** gate on
+processing-time, CER, or WER regressions. Any earlier text describing such gates was
+inaccurate and has been removed.
 
 ## References
 
-1. Aho, A.V.; Corasick, M.J. (1975). "Efficient string matching: An aid to bibliographic search"
+1. Aho, A.V.; Corasick, M.J. (1975). "Efficient string matching: An aid to bibliographic
+   search" — cited for the algorithm only; it is **not** used in this codebase.
 2. Abbott, E.A. (1884). *Flatland: A Romance of Many Dimensions*
-3. Ashby, W.R. (1956). *An Introduction to Cybernetics* — source of "requisite variety"
+3. Ashby, W.R. (1956). *An Introduction to Cybernetics* — source of the test fixture and of
+   "requisite variety"
 
 ---
 
