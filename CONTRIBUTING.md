@@ -2,7 +2,9 @@
 
 ## Code Review Process
 
-All PRs must satisfy the SOLID principles checklist and pass automated checks.
+PRs should follow the SOLID principles checklist below and pass the automated CI checks
+(ruff, mypy, the pytest suite, `pip-audit`, Bandit). The checklist lives in this file; there
+is no separate `.github/SOLID_CHECKLIST.md` or pull-request template in this repo.
 
 ## SOLID Principles Checklist
 
@@ -37,10 +39,13 @@ mypy hocr_clean/
 
 ## Requirements
 
-- 80%+ test coverage
-- All type checks pass
-- No linting errors
-- SOLID principles satisfied
+- All type checks pass (`mypy`)
+- No linting errors (`ruff`)
+- The pytest suite passes (132 tests at time of writing)
+- SOLID principles followed
+
+> Coverage is reported in CI but **not gated** at any threshold. `repo-config.yaml` lists
+> `coverage_target: 80` as an aspirational target, not an enforced gate.
 
 ---
 

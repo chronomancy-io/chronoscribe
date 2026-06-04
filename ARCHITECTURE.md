@@ -2,10 +2,16 @@
 
 ## System Overview
 
-Chronoscribe is a 6-stage OCR text restoration pipeline that applies Coleman
+Chronoscribe is a 7-stage OCR text restoration pipeline that applies Coleman
 Dimensional Encoding (CDE) to transform heuristic OCR correction into
-deterministic O(1) table lookups. The pipeline processes hOCR HTML from Internet
-Archive scans and outputs publication-quality markdown.
+deterministic O(1) per-token table lookups. The pipeline processes hOCR HTML from
+Internet Archive scans and outputs markdown. The seven stages, in the order
+`hocr_clean/cli.py:process_file` runs them, are: Parse, Layout, Hyphenation,
+Typography, CDE Confidence, Domain, and Context.
+
+> **Accuracy is unmeasured.** There is no ground-truth corpus or CER/WER code in this
+> repository; the pipeline's correction quality has not been quantified. The complexity
+> and timing claims below *are* measured (see [PERFORMANCE.md](./PERFORMANCE.md)).
 
 ### Component Diagram
 
@@ -20,8 +26,9 @@ graph TB
         layout["Stage 2: Layout<br/>Paragraphs + Headers"]
         hyphen["Stage 3: Hyphenation<br/>Line-break Rejoining"]
         typo["Stage 4: Typography<br/>Ligatures + Quotes"]
-        cde["Stage 5: CDE Correction<br/>5D Decision Table"]
-        domain["Stage 6: Domain<br/>Aho-Corasick Phrases"]
+        cde["Stage 5: CDE Correction<br/>5-axis (96-entry) Decision Table"]
+        domain["Stage 6: Domain<br/>Regex .sub() Phrase Corrections"]
+        context["Stage 7: Context<br/>wordfreq Inflection Fixes"]
     end
 
     subgraph output["Output"]
@@ -34,7 +41,8 @@ graph TB
     hyphen --> typo
     typo --> cde
     cde --> domain
-    domain --> markdown
+    domain --> context
+    context --> markdown
 ```
 
 ## Component Breakdown
@@ -78,13 +86,23 @@ class HeaderFooterDetector:
         """Return text appearing in top/bottom 5% on 85%+ of pages."""
         ...
 
+    def is_header_footer(self, token: Token) -> bool:
+        """Per-token check; calls self.detect() internally (see hotspot note)."""
+        ...
+
 class ParagraphGrouper:
     def group(self) -> list[Paragraph]:
         """Group tokens into Paragraph objects by vertical gaps."""
         ...
 ```
 
-**Complexity:** O(n) for grouping, O(m) for header detection where m = margin tokens
+**Complexity:** O(n) for grouping. **Known hotspot — currently O(n²):** the CLI filters
+headers with `[t for t in tokens if not detector.is_header_footer(t)]`
+(`cli.py:process_file`), and `is_header_footer()` calls `detect()` for every token, and
+`detect()` itself scans all margin tokens. This is the dominant cost of the whole pipeline
+on book-scale input — roughly 96% of end-to-end time on the 322-page Ashby fixture, and it
+scales quadratically (doubling token count ~4x's layout time; measured in
+[PERFORMANCE.md](./PERFORMANCE.md)). Memoizing `detect()` would make this stage O(n).
 
 ### Component 3: Hyphenation Fixer
 
@@ -125,43 +143,76 @@ class TypographyNormalizer:
 ### Component 5: CDE Decision Table
 
 **File Location:** `hocr_clean/stages/confidence.py`, `hocr_clean/cde/`
-**Responsibility:** Apply Coleman Dimensional Encoding for intelligent correction
-**Inputs:** Paragraph list, dictionary, domain terms
+**Responsibility:** Apply Coleman Dimensional Encoding for deterministic correction
+**Inputs:** Paragraph list, dictionary (domain terms are built into `OCRDimensions.DOMAIN_TERMS`)
 **Outputs:** Corrected paragraph list
-**Dependencies:** OCRDimensions, CDE_DecisionTable
+**Dependencies:** `OCRDimensions`, `CDEDecisionTable`
 
 ```python
 class OCRDimensions:
-    """Define all 5 dimensions for CDE correction."""
+    """Define the 5 axes used to build the CDE correction signature."""
     CONF_BINS = {'high': (85, 100), 'medium': (70, 84), 'low': (0, 69)}
-    VISUAL_CONFUSIONS = {'1': ['l', 'I'], '0': ['O'], 'm': ['rn'], ...}
+    VISUAL_CONFUSIONS = {'1': ['l', 'I', '|'], '0': ['O', 'o', 'Q'], 'm': ['rn', ...], ...}
     LAYOUT_CONTEXT = ['end_of_line', 'start_para', 'mid_line', 'isolated']
-    DOMAIN_STATUS = {'ashby_core': [...], 'generic': True}
+    DOMAIN_TERMS = frozenset({'homeostat', 'variety', 'tesseract', ...})  # status: domain_core | generic
 
-class CDE_DecisionTable:
-    def lookup(self, signature: tuple) -> str:
+class CDEDecisionTable:
+    def lookup(self, signature: CDESignature) -> Action:
         """O(1) lookup: (conf_bin, confusion, in_dict, context, domain) -> action"""
         ...
 ```
 
-**Complexity:** O(1) per token lookup, O(n) total
+The table has exactly 3 × 2 × 2 × 4 × 2 = **96 entries** (verified at runtime via
+`CDEDecisionTable.table_size`; an integration test asserts this). Domain status values are
+`domain_core` / `generic` in the code (the term set covers the whole Coleman Collection, not
+only Ashby).
+
+**Complexity:** O(1) per-token lookup, O(n) total. *(Guarantee — derivable from finite
+dimension cardinalities; the 96-entry size is measured.)*
 
 ### Component 6: Domain Phrase Corrector
 
-**File Location:** `hocr_clean/stages/domain.py`
-**Responsibility:** Multi-pattern matching for domain-specific corrections
-**Inputs:** Paragraph list, corrections TSV
+**File Location:** `hocr_clean/stages/domain.py`, `hocr_clean/cde/ocr_patterns.py`
+**Responsibility:** Per-token OCR-pattern correction plus multi-word phrase corrections
+**Inputs:** Paragraph list, dictionary (corrections built into `get_minimal_corrections()`)
 **Outputs:** Corrected paragraph list
-**Dependencies:** pyahocorasick
+**Dependencies:** `re` (standard library), `OCRPatternCorrector`
 
 ```python
 class DomainPhraseFixer:
     def fix(self, paragraphs: list[Paragraph]) -> list[Paragraph]:
-        """Apply Aho-Corasick automaton for phrase corrections."""
+        """Apply per-token pattern corrections, then compiled-regex phrase .sub() loop."""
         ...
 ```
 
-**Complexity:** O(n + p + z) where n = text length, p = patterns, z = matches
+> **Not Aho-Corasick.** Despite earlier documentation and the unused `pyahocorasick`
+> dependency, this stage does **not** build an Aho-Corasick automaton. It compiles each of
+> the ~17 phrase corrections to a regex and applies them in a loop of `pattern.sub(...)`
+> calls (`domain.py:_fix_paragraph`). Phrase matching is therefore O(n × p) over the
+> paragraph text, where p = number of phrase patterns, not the O(n + p + z) an automaton
+> would give.
+
+**Complexity:** O(n × p) for the phrase pass (n = text length, p = patterns); per-token
+pattern correction is O(n) over tokens. *(Assumption: p is small (~17), so this is not the
+pipeline bottleneck — the layout stage is.)*
+
+### Component 7: Context Corrector
+
+**File Location:** `hocr_clean/stages/context.py`
+**Responsibility:** Fix OCR errors that produced a valid-but-wrong inflected form
+(e.g. "furthers" → "further") using corpus word frequencies
+**Inputs:** Paragraph list
+**Outputs:** Corrected paragraph list
+**Dependencies:** `wordfreq`
+
+```python
+class ContextCorrector:
+    def correct(self, paragraphs: list[Paragraph]) -> list[Paragraph]:
+        """Score inflection candidates by frequency, prefer the more common form."""
+        ...
+```
+
+**Complexity:** O(n) over tokens, with an O(1) `word_frequency()` lookup per candidate.
 
 ## SOLID Principles Applied
 
@@ -187,16 +238,19 @@ graph TD
         typography["typography.py"]
         confidence["confidence.py"]
         domain["domain.py"]
+        context["context.py"]
     end
 
     subgraph cde["cde/"]
         dimensions["dimensions.py"]
         decision_table["decision_table.py"]
+        ocr_patterns["ocr_patterns.py"]
     end
 
     subgraph external["External"]
         lxml["lxml"]
-        ahocorasick["pyahocorasick"]
+        wordfreq["wordfreq"]
+        re["re (stdlib)"]
     end
 
     cli --> parse
@@ -205,12 +259,15 @@ graph TD
     cli --> typography
     cli --> confidence
     cli --> domain
+    cli --> context
     cli --> render
 
     parse --> lxml
     confidence --> dimensions
     confidence --> decision_table
-    domain --> ahocorasick
+    domain --> ocr_patterns
+    domain --> re
+    context --> wordfreq
 ```
 
 ## CDE Dimensions
@@ -222,8 +279,8 @@ The core CDE application encodes each low-confidence token as a 5-dimensional si
 | Confidence Bin | high/medium/low | OCR engine certainty |
 | Visual Confusion | true/false | Character has known lookalikes |
 | Dictionary Status | in_dict/not_in_dict | Word validity check |
-| Layout Context | end_of_line/mid_line/... | Position affects error likelihood |
-| Domain Status | ashby_core/generic | Domain terms get boosted confidence |
+| Layout Context | end_of_line/start_para/mid_line/isolated | Position affects error likelihood |
+| Domain Status | domain_core/generic | Coleman Collection terms get boosted confidence |
 
 ```mermaid
 graph LR
@@ -232,11 +289,11 @@ graph LR
         visual["'l' → has_confusion"]
         dict["'homeostat' → in_dict"]
         layout["y_gap > 0 → end_of_line"]
-        domain["in ashby_terms → ashby_core"]
+        domain["in DOMAIN_TERMS → domain_core"]
     end
 
-    subgraph signature["5D Signature"]
-        sig["(medium, true, true, end_of_line, ashby_core)"]
+    subgraph signature["5-axis Signature"]
+        sig["(medium, true, true, end_of_line, domain_core)"]
     end
 
     subgraph lookup["Decision Table"]
@@ -258,7 +315,7 @@ flowchart LR
     subgraph input["Input"]
         hocr["hOCR HTML"]
         dict["Dictionary"]
-        corrections["Domain TSV"]
+        corrections["Built-in phrase corrections"]
     end
 
     subgraph stage1["Stage 1"]
@@ -283,8 +340,8 @@ flowchart LR
     end
 
     subgraph stage6["Stage 6"]
-        ahocorasick["AC Automaton"]
-        replace["Replace Phrases"]
+        patterns["Per-token pattern fix"]
+        replace["Regex .sub() phrase loop"]
     end
 
     subgraph output["Output"]
@@ -302,9 +359,9 @@ flowchart LR
     dict --> quantize
     quantize --> lookup
     lookup --> apply
-    apply --> ahocorasick
-    corrections --> ahocorasick
-    ahocorasick --> replace
+    apply --> patterns
+    corrections --> replace
+    patterns --> replace
     replace --> markdown
 ```
 
@@ -312,9 +369,12 @@ flowchart LR
 
 | Scale | Bottleneck | Mitigation |
 |-------|------------|------------|
-| Small (< 100 pages) | None | Direct processing |
-| Medium (100-1000 pages) | Memory for token list | Stream processing possible |
-| Large (1000+ pages) | I/O bandwidth | Batch parallelization |
+| Small (< 100 pages) | Layout O(n²) header scan | Acceptable at this size |
+| Medium (100-1000 pages) | **Layout O(n²) header scan** (measured dominant cost) | Memoize `detect()` to make it O(n) |
+| Large (1000+ pages) | Layout O(n²) (worsens) + memory for token list | Fix layout hotspot; stream/batch |
+
+> The audited dominant cost is **not** I/O or memory — it is the O(n²) header-detection
+> loop in the layout stage (see Component 2 and [PERFORMANCE.md](./PERFORMANCE.md)).
 
 ## Trade-Offs
 
@@ -322,22 +382,19 @@ flowchart LR
 
 **Rationale:** CDE encodes all decision logic into a lookup table built at initialization
 **Pros:** O(1) lookup per token, deterministic behavior, easy to audit
-**Cons:** Table size grows exponentially with dimensions (3×2×2×4×2 = 96 entries)
+**Cons:** Table size grows multiplicatively with dimension cardinalities (3×2×2×4×2 = 96
+entries here)
 **Alternative Considered:** Runtime if-else chains (harder to maintain, same complexity)
 
-### Decision 2: Aho-Corasick for Domain Phrases
+### Decision 2: Domain Phrase Correction — Current Implementation
 
-**Rationale:** Multi-pattern matching in O(n + p + z) vs. O(n × p) for naive search
-**Pros:** Scales to thousands of domain corrections
-**Cons:** Automaton construction overhead, memory for state machine
-**Alternative Considered:** Regex alternation (exponential blowup with many patterns)
-
-### Decision 3: Split-Stack Data Structure
-
-**Rationale:** Tokens use separate LSB/MSB arrays for bbox coordinates
-**Pros:** Cache-friendly iteration when scanning by position only
-**Cons:** More complex access patterns
-**Alternative Considered:** Struct-of-arrays (marginal benefit for this scale)
+**Status:** The domain stage currently applies phrase corrections with a loop of compiled
+`re.sub()` calls (O(n × p)), **not** an Aho-Corasick automaton. With only ~17 phrase
+patterns this is not a measured bottleneck, and the layout stage dominates runtime. The
+`pyahocorasick` dependency is declared but unused.
+**Possible future work:** if the phrase set grows large, replacing the regex loop with an
+Aho-Corasick automaton would change phrase matching to O(n + p + z). *(Assumption — not
+implemented or measured.)*
 
 ---
 

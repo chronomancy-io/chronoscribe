@@ -14,8 +14,8 @@ This repository follows the Minimal Sufficient Statistic Framework for repositor
 
 - ✓ Universal documentation templates
 - ✓ Semantic parameter configuration
-- ✓ SOLID principles enforcement
-- ✓ Performance regression testing
+- ✓ SOLID principles checklist (in CONTRIBUTING.md; not auto-enforced)
+- ✗ Performance regression testing — **not implemented** (no benchmark suite or CI gate)
 - ✓ Consistent formatting and version control
 
 ## Key Files
@@ -61,20 +61,23 @@ ruff check hocr_clean/ tests/         # Linting
 - [x] repo-config.yaml with language, commands, CDE metadata
 - [x] Build command: `pip install -e .`
 - [x] Test command: `pytest tests/ -v`
-- [x] Benchmark command: `pytest tests/benchmarks/ --benchmark-autosave`
+- [ ] Benchmark command — **no benchmark suite exists** (`tests/benchmarks/` not present);
+  reproduce timings with the snippets in [PERFORMANCE.md](../PERFORMANCE.md) instead
 
-### Validation ✓
+### Validation
 
-- [x] .github/SOLID_CHECKLIST.md with project-specific examples
-- [x] .github/pull_request_template.md with SOLID compliance section
-- [x] Complexity proofs in PERFORMANCE.md
-- [x] Performance regression thresholds defined
+- [ ] `.github/SOLID_CHECKLIST.md` — **does not exist** (the SOLID checklist lives inline in
+  [CONTRIBUTING.md](../CONTRIBUTING.md))
+- [ ] `.github/pull_request_template.md` — **does not exist**
+- [x] Complexity classification in PERFORMANCE.md (includes the measured O(n²) layout hotspot)
+- [ ] Performance regression thresholds — **not defined / not enforced** in CI
 
-### Automation ✓
+### Automation
 
-- [x] .github/workflows/ci.yml with lint, type, test, benchmark jobs
-- [x] Branch protection recommended (main branch)
-- [x] Coverage enforcement (80% threshold target)
+- [x] .github/workflows/ci.yml with lint (ruff), type (mypy), test (pytest+coverage),
+  `pip-audit`, and Bandit jobs — **no benchmark job**
+- [ ] Branch protection — not configured in this repo
+- [ ] Coverage enforcement — coverage is reported, **not gated** at any threshold
 
 ### Coherence ✓
 
