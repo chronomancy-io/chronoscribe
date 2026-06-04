@@ -10,16 +10,57 @@ The pattern-based approach is CDE-native: we define the dimensions
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from hocr_clean.cde.ocr_patterns import OCRPatternCorrector, get_minimal_corrections
 from hocr_clean.stages.layout import Paragraph
 from hocr_clean.stages.parse import BBox, Token, TokenKind
 
-if TYPE_CHECKING:
-    pass
+
+def _boundary_ok(before: str, after: str, mode: str) -> bool:
+    """Check the characters flanking a match against the boundary mode.
+
+    ``phrase``: no boundary requirement. ``word``: a word boundary on each side
+    (word character = letter, digit, or underscore). ``nonalpha``: neither side
+    may be an ASCII letter.
+    """
+    if mode == "phrase":
+        return True
+    if mode == "word":
+        b = before == "" or not (before.isalnum() or before == "_")
+        a = after == "" or not (after.isalnum() or after == "_")
+        return b and a
+    b = before == "" or not (before.isascii() and before.isalpha())
+    a = after == "" or not (after.isascii() and after.isalpha())
+    return b and a
+
+
+def _replace_phrase(text: str, bad: str, good: str, mode: str) -> str:
+    """Replace ``bad`` with ``good`` case-insensitively, honoring word boundaries.
+
+    Matches are found leftmost and replaced without overlapping.
+    """
+    needle = bad.lower()
+    if not needle:
+        return text
+    low = text.lower()
+    width = len(needle)
+    out: list[str] = []
+    i = 0
+    while True:
+        j = low.find(needle, i)
+        if j < 0:
+            out.append(text[i:])
+            return "".join(out)
+        before = text[j - 1] if j > 0 else ""
+        after = text[j + width] if j + width < len(text) else ""
+        if _boundary_ok(before, after, mode):
+            out.append(text[i:j])
+            out.append(good)
+            i = j + width
+        else:
+            out.append(text[i : j + 1])
+            i = j + 1
 
 
 class DomainPhraseFixer:
@@ -58,8 +99,8 @@ class DomainPhraseFixer:
             else:
                 self._load_from_file(Path(corrections))
 
-        # Compile phrase patterns with word boundaries
-        self._compiled_patterns: list[tuple[re.Pattern[str], str]] = []
+        # Build phrase-correction rules: (bad, good, boundary mode).
+        self._phrase_rules: list[tuple[str, str, str]] = []
         self._compile_patterns()
 
     def _load_from_file(self, path: Path) -> None:
@@ -79,28 +120,18 @@ class DomainPhraseFixer:
                     self.phrase_corrections[bad] = good
 
     def _compile_patterns(self) -> None:
-        """Compile phrase patterns with appropriate word boundaries."""
+        """Build the phrase-correction rules with their boundary modes."""
         for bad, good in self.phrase_corrections.items():
-            escaped = re.escape(bad)
-
-            # Multi-word phrases have natural boundaries
             if " " in bad:
-                pattern_str = escaped
+                mode = "phrase"  # multi-word phrases have natural boundaries
             elif len(bad) <= 4:
-                # Short patterns need strict word boundaries
-                pattern_str = r"\b" + escaped + r"\b"
+                mode = "word"  # short patterns need strict word boundaries
             else:
-                # Longer patterns use lookahead/lookbehind
-                pattern_str = r"(?<![a-zA-Z])" + escaped + r"(?![a-zA-Z])"
+                mode = "nonalpha"  # longer patterns must not abut ASCII letters
+            self._phrase_rules.append((bad, good, mode))
 
-            try:
-                compiled = re.compile(pattern_str, re.IGNORECASE)
-                self._compiled_patterns.append((compiled, good))
-            except re.error:
-                continue
-
-        # Sort by length (longest first)
-        self._compiled_patterns.sort(key=lambda x: len(x[1]), reverse=True)
+        # Apply longer replacements first.
+        self._phrase_rules.sort(key=lambda rule: len(rule[1]), reverse=True)
 
     def fix(self, paragraphs: list[Paragraph]) -> list[Paragraph]:
         """Apply corrections to all paragraphs.
@@ -142,8 +173,8 @@ class DomainPhraseFixer:
         text = " ".join(t.text for t in corrected_tokens)
         original_text = text
 
-        for pattern, good in self._compiled_patterns:
-            text = pattern.sub(good, text)
+        for bad, good, mode in self._phrase_rules:
+            text = _replace_phrase(text, bad, good, mode)
 
         # If phrase corrections changed text, re-tokenize
         if text != original_text:

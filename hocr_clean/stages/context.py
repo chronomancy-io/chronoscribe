@@ -10,7 +10,6 @@ preferring more common forms when the context suggests an error.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -124,13 +123,14 @@ class ContextCorrector:
     )
 
     # Patterns for generating stem candidates
-    # Each tuple: (pattern to match, replacement, min_word_length)
-    INFLECTION_PATTERNS: list[tuple[str, str, int]] = [
-        (r"(\w{4,})s$", r"\1", 5),  # words -> word (min 5 chars)
-        (r"(\w{4,})es$", r"\1", 6),  # boxes -> box (min 6 chars)
-        (r"(\w{4,})ies$", r"\1y", 6),  # studies -> study
-        (r"(\w{4,})ed$", r"\1", 5),  # walked -> walk
-        (r"(\w{4,})ing$", r"\1", 6),  # walking -> walk
+    # Each tuple: (suffix to strip, replacement suffix, min_word_length). Applies to a
+    # word made entirely of word characters whose stem before the suffix is >= 4 chars.
+    INFLECTION_RULES: list[tuple[str, str, int]] = [
+        ("s", "", 5),  # words -> word
+        ("es", "", 6),  # boxes -> box
+        ("ies", "y", 6),  # studies -> study
+        ("ed", "", 5),  # walked -> walk
+        ("ing", "", 6),  # walking -> walk
     ]
 
     def __init__(self, language: str = "en") -> None:
@@ -274,18 +274,23 @@ class ContextCorrector:
         """
         candidates: list[InflectionCandidate] = []
         text_lower = text.lower()
+        # The old patterns anchored \w{4,}<suffix>$, so the whole word must be word
+        # characters and the stem before the suffix must be at least 4 chars long.
+        is_word = bool(text_lower) and all(c.isalnum() or c == "_" for c in text_lower)
 
-        for pattern, replacement, min_len in self.INFLECTION_PATTERNS:
-            if len(text) < min_len:
+        for suffix, repl, min_len in self.INFLECTION_RULES:
+            if len(text) < min_len or not is_word:
                 continue
-
-            match = re.match(pattern, text_lower)
-            if match:
-                stem = re.sub(pattern, replacement, text_lower)
-                # Check it's a valid word (has some frequency)
-                freq = word_frequency(stem, self.language)
-                if freq > 0:
-                    candidates.append(InflectionCandidate(text=stem, frequency=freq))
+            if not text_lower.endswith(suffix):
+                continue
+            stem_core = text_lower[: len(text_lower) - len(suffix)]
+            if len(stem_core) < 4:
+                continue
+            stem = stem_core + repl
+            # Check it's a valid word (has some frequency)
+            freq = word_frequency(stem, self.language)
+            if freq > 0:
+                candidates.append(InflectionCandidate(text=stem, frequency=freq))
 
         return candidates
 

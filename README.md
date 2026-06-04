@@ -75,9 +75,9 @@ pip install -e .
 - Python 3.11+
 - lxml (hOCR parsing), wordfreq (context-stage frequency scoring)
 
-> **Note:** `pyahocorasick` is listed as a dependency but is **not currently used** by any
-> code path. The domain stage uses a compiled-regex `.sub()` loop, not an Aho-Corasick
-> automaton. See [ARCHITECTURE.md](./ARCHITECTURE.md).
+> **Note:** the domain stage corrects phrases with a case-insensitive, boundary-aware
+> string scan (no regular expressions, no Aho-Corasick automaton). See
+> [ARCHITECTURE.md](./ARCHITECTURE.md).
 
 ## Usage
 

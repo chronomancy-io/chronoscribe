@@ -26,7 +26,7 @@ token count. See §3 for the before/after measurement.
 | Typography | Normalization | O(c) | `stages/typography.py`, c = total chars |
 | CDE Lookup | Decision table | O(1) | `cde/decision_table.py:lookup` |
 | Domain (patterns) | Per-token correction | O(n) | `stages/domain.py` |
-| Domain (phrases) | Compiled-regex `.sub()` loop | O(n × p) | `stages/domain.py:_fix_paragraph`, p ≈ 17 |
+| Domain (phrases) | Boundary-aware string scan per phrase | O(n × p) | `stages/domain.py:_fix_paragraph`, p ≈ 17 |
 | Context | wordfreq inflection fix | O(n) | `stages/context.py` |
 
 ### CDE Decision Table — size verified
@@ -173,12 +173,14 @@ The parser sorts tokens into reading order a single time (`stages/parse.py`), an
 stages iterate in that order rather than re-sorting. *(Assumption — small effect relative to
 the layout hotspot; not separately benchmarked.)*
 
-### Aho-Corasick phrase matching — NOT implemented
+### Phrase matching is an explicit string scan — no regex, no automaton
 
-Despite the declared `pyahocorasick` dependency, **no Aho-Corasick automaton is built**.
-The domain stage applies ~17 phrase corrections via a loop of compiled `re.sub()` calls
-(O(n × p)). With p ≈ 17 this is not a measured bottleneck, but the previously claimed
-O(n + p + z) automaton does not exist in the code. *(Removed claim.)*
+The domain stage applies ~17 phrase corrections, each a case-insensitive, boundary-aware
+string scan over the text (O(n × p)). It uses **no regular expressions** and builds **no**
+Aho-Corasick automaton; the unused `pyahocorasick` dependency has been removed. With p ≈ 17
+the phrase pass is ~0.11 s and not a bottleneck. If the phrase set grew large, an
+Aho-Corasick automaton (O(n + p + z)) would be the natural next step. *(Assumption — not
+currently needed.)*
 
 ## 5. Memory Profile
 

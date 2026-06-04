@@ -27,7 +27,7 @@ graph TB
         hyphen["Stage 3: Hyphenation<br/>Line-break Rejoining"]
         typo["Stage 4: Typography<br/>Ligatures + Quotes"]
         cde["Stage 5: CDE Correction<br/>5-axis (96-entry) Decision Table"]
-        domain["Stage 6: Domain<br/>Regex .sub() Phrase Corrections"]
+        domain["Stage 6: Domain<br/>String-Scan Phrase Corrections"]
         context["Stage 7: Context<br/>wordfreq Inflection Fixes"]
     end
 
@@ -181,14 +181,13 @@ dimension cardinalities; the 96-entry size is measured.)*
 ```python
 class DomainPhraseFixer:
     def fix(self, paragraphs: list[Paragraph]) -> list[Paragraph]:
-        """Apply per-token pattern corrections, then compiled-regex phrase .sub() loop."""
+        """Apply per-token pattern corrections, then a boundary-aware phrase scan."""
         ...
 ```
 
-> **Not Aho-Corasick.** Despite earlier documentation and the unused `pyahocorasick`
-> dependency, this stage does **not** build an Aho-Corasick automaton. It compiles each of
-> the ~17 phrase corrections to a regex and applies them in a loop of `pattern.sub(...)`
-> calls (`domain.py:_fix_paragraph`). Phrase matching is therefore O(n × p) over the
+> **No regex, no automaton.** The phrase pass applies each of the ~17 corrections with a
+> case-insensitive, boundary-aware string scan (`domain.py:_replace_phrase`), not regular
+> expressions and not an Aho-Corasick automaton. Matching is therefore O(n × p) over the
 > paragraph text, where p = number of phrase patterns, not the O(n + p + z) an automaton
 > would give.
 
@@ -341,7 +340,7 @@ flowchart LR
 
     subgraph stage6["Stage 6"]
         patterns["Per-token pattern fix"]
-        replace["Regex .sub() phrase loop"]
+        replace["String-scan phrase loop"]
     end
 
     subgraph output["Output"]
@@ -389,13 +388,12 @@ entries here)
 
 ### Decision 2: Domain Phrase Correction — Current Implementation
 
-**Status:** The domain stage currently applies phrase corrections with a loop of compiled
-`re.sub()` calls (O(n × p)), **not** an Aho-Corasick automaton. With only ~17 phrase
-patterns this is not a measured bottleneck, and the layout stage dominates runtime. The
-`pyahocorasick` dependency is declared but unused.
-**Possible future work:** if the phrase set grows large, replacing the regex loop with an
-Aho-Corasick automaton would change phrase matching to O(n + p + z). *(Assumption — not
-implemented or measured.)*
+**Status:** The domain stage applies phrase corrections with a per-phrase, case-insensitive,
+boundary-aware string scan (O(n × p)) — **no regular expressions** and **not** an Aho-Corasick
+automaton. With only ~17 phrase patterns this is not a measured bottleneck (~0.11 s).
+**Possible future work:** if the phrase set grows large, an Aho-Corasick automaton would
+change phrase matching to O(n + p + z) (and would re-introduce the `pyahocorasick`
+dependency removed here). *(Assumption — not implemented or measured.)*
 
 ---
 

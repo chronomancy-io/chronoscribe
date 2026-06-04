@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
-import re
+import string
+from itertools import takewhile
 from pathlib import Path
 
 from hocr_clean.stages.layout import Paragraph
 from hocr_clean.stages.parse import BBox, Token, TokenKind
+
+_ASCII_LETTERS = frozenset(string.ascii_letters)
+
+
+def _leading_letters(text: str) -> str:
+    """Return the leading run of ASCII letters (replaces ``^[a-zA-Z]+``)."""
+    return "".join(takewhile(lambda c: c in _ASCII_LETTERS, text))
 
 
 class HyphenationFixer:
@@ -15,9 +23,6 @@ class HyphenationFixer:
     Handles cases where OCR may have combined multiple words into one token
     (e.g., "gists, sociologists" instead of separate tokens).
     """
-
-    # Pattern to extract first word from a token (handles punctuation)
-    FIRST_WORD_PATTERN = re.compile(r"^([a-zA-Z]+)")
 
     def __init__(self, dictionary: set[str] | Path | str) -> None:
         """Initialize fixer with dictionary.
@@ -143,9 +148,8 @@ class HyphenationFixer:
             return (merged, "")
 
         # Second try: merge with just the first word of next token
-        match = self.FIRST_WORD_PATTERN.match(second.text)
-        if match:
-            first_word = match.group(1)
+        first_word = _leading_letters(second.text)
+        if first_word:
             candidate = prefix + first_word
 
             if self._is_valid_word(candidate):
